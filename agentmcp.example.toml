@@ -1,0 +1,69 @@
+# agentmcp configuration
+#
+# Copy to ./agentmcp.toml or ~/.config/agentmcp/config.toml, or pass an explicit
+# path with --config. Generate a fresh copy any time with:
+#
+#     agentmcp --init-config agentmcp.toml
+#
+# Precedence, highest first: command-line flags, environment variables, this
+# file, built-in defaults.
+
+[server]
+# "stdio" (default) or "http". stdio needs no ports and is what most MCP
+# clients expect; use http to share one agentmcp with several clients.
+transport = "stdio"
+
+# Only used when transport = "http".
+# http_addr = "127.0.0.1:8080"
+
+# Probe the agent service at startup and refuse to launch if it is unreachable.
+# Leave this on: a dead upstream is a configuration problem, and configuration
+# problems should surface at boot rather than on someone's first tool call.
+health_check = true
+
+[agent]
+# "hermes" (default) or "mock". The mock backend runs in-process and needs no
+# agent service at all — handy for trying agentmcp out or for CI.
+backend = "hermes"
+
+[agent.hermes]
+# Where the Hermes gateway lives. For a remote gateway use https:// — the API
+# key is sent as a bearer token, and over plaintext http:// it travels in the
+# clear. agentmcp warns at startup if you point it at a non-loopback http:// URL.
+base_url = "https://hermes.example.com"
+
+# The gateway's API_SERVER_KEY. Three ways to supply it — pick exactly one.
+#
+# 1. api_key_env: read from an environment variable. Best for containers and CI,
+#    and the default choice if you are unsure.
+api_key_env = "HERMES_API_KEY"
+#
+# 2. api_key_file: read from a file. Best alongside a secrets manager or a
+#    mounted secret. A relative path resolves against this config file, not the
+#    working directory, so the config keeps working from any directory.
+# api_key_file = "./hermes.key"
+#
+# 3. api_key: the token itself. Convenient, but it puts a live credential in a
+#    file — never commit it, and chmod 600 the file. agentmcp warns if a config
+#    file holding a literal key is readable by other users.
+# api_key = "your-secret-key"
+
+# Model name to request. Hermes advertises this on GET /v1/models; with named
+# profiles it is the profile name (e.g. "alice") rather than "hermes-agent".
+model = "hermes-agent"
+
+# How long to wait for a single agent turn. Agent turns that involve tool use
+# can run for minutes; raise this rather than splitting a task that genuinely
+# needs the time. Note that MCP tool calls are request/response, so the caller
+# sees no progress until the turn completes.
+timeout_secs = 300
+
+# How long to wait for the TCP connection itself. Kept separate from the turn
+# timeout so an unreachable host fails in seconds rather than in minutes.
+connect_timeout_secs = 10
+
+# Extra headers on every request to the gateway. Useful when a remote Hermes
+# sits behind an API gateway, a reverse proxy, or a tenant router.
+# [agent.hermes.headers]
+# X-Tenant-Id = "acme"
+# CF-Access-Client-Id = "..."

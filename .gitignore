@@ -1,0 +1,29 @@
+# Build output
+/target/
+**/*.rs.bk
+
+# Credentials
+#
+# agentmcp.toml is the conventional local config path and holds a live gateway
+# key. The tracked template is agentmcp.example.toml, which carries only
+# placeholders. Ignored by exact path, so a deliberately-committed config
+# elsewhere in the tree is still possible.
+/agentmcp.toml
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
+
+# OMC tool state
+.omc/
