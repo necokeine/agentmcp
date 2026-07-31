@@ -413,5 +413,9 @@ Four test binaries, each pinning a different boundary:
   test that a configured header actually reaches the wire. A config system that parses
   correctly but doesn't affect the request is worse than none.
 
+A skill file for agents that call this server — when to use `ask_agent` versus a
+session, how to read transcripts, and what its failure modes mean — is in
+[`SKILL.md`](SKILL.md). Copy it to `~/.claude/skills/agentmcp/SKILL.md` to install it.
+
 Design notes and the reasoning behind the endpoint mapping:
 [`docs/superpowers/specs/2026-07-31-agentmcp-design.md`](docs/superpowers/specs/2026-07-31-agentmcp-design.md).
