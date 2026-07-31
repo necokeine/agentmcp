@@ -23,12 +23,12 @@ use clap::Parser;
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
 use rmcp::transport::streamable_http_server::{
-    StreamableHttpService, session::local::LocalSessionManager,
+    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use tokio_util::sync::CancellationToken;
 
 use backend::{AgentBackend, hermes::HermesBackend, mock::MockBackend};
-use config::{BackendKind, Cli, Settings, Transport};
+use config::{BackendKind, Cli, HostPolicy, Settings, Transport};
 use mcp::AgentMcpServer;
 
 #[tokio::main]
@@ -88,7 +88,7 @@ async fn main() -> Result<()> {
     }
 
     match &settings.transport {
-        Transport::Http(addr) => serve_http(backend, addr).await,
+        Transport::Http(addr) => serve_http(backend, addr, &settings.host_policy).await,
         Transport::Stdio => serve_stdio(backend).await,
     }
 }
@@ -110,8 +110,37 @@ async fn serve_stdio(backend: Arc<dyn AgentBackend>) -> Result<()> {
     Ok(())
 }
 
-async fn serve_http(backend: Arc<dyn AgentBackend>, addr: &str) -> Result<()> {
+async fn serve_http(
+    backend: Arc<dyn AgentBackend>,
+    addr: &str,
+    host_policy: &HostPolicy,
+) -> Result<()> {
     let ct = CancellationToken::new();
+
+    let mut http_config = StreamableHttpServerConfig::default();
+    match host_policy {
+        // The transport treats an empty allow-list as "accept anything".
+        HostPolicy::Any => {
+            http_config = http_config.disable_allowed_hosts();
+            tracing::info!("Host header validation disabled — any Host is accepted");
+        }
+        HostPolicy::Allow(hosts) => {
+            http_config = http_config.with_allowed_hosts(hosts.clone());
+            tracing::info!("accepting Host headers: {}", hosts.join(", "));
+        }
+        HostPolicy::LoopbackOnly => {
+            // Whatever the listener binds, only loopback Hosts are served — so
+            // say so when those two disagree, rather than letting it look like
+            // a network fault from the client side.
+            if !addr.starts_with("127.0.0.1") && !addr.starts_with("localhost") {
+                tracing::warn!(
+                    "bound to {addr} but only loopback Host headers are accepted, so clients \
+                     on other machines will be refused. Pass --allow-any-host, or list the \
+                     names this server is reached by in server.allowed_hosts."
+                );
+            }
+        }
+    }
 
     // One AgentMcpServer per HTTP session; they all share the one backend, so
     // sessions opened by one client are visible to another.
@@ -121,7 +150,7 @@ async fn serve_http(backend: Arc<dyn AgentBackend>, addr: &str) -> Result<()> {
             move || Ok(AgentMcpServer::new(backend.clone()))
         },
         Arc::new(LocalSessionManager::default()),
-        Default::default(),
+        http_config,
     );
 
     let router = axum::Router::new().nest_service("/mcp", service);

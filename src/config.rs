@@ -74,6 +74,14 @@ pub struct Cli {
     /// Skip the startup health probe against the agent service.
     #[arg(long)]
     pub no_health_check: bool,
+
+    /// Accept any `Host` header on the HTTP transport.
+    ///
+    /// Needed to serve MCP clients on other machines: the default accepts only
+    /// loopback names, so a server bound to 0.0.0.0 otherwise refuses requests
+    /// addressed to its LAN name or IP.
+    #[arg(long)]
+    pub allow_any_host: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -98,6 +106,17 @@ pub struct ServerSection {
     pub http_addr: Option<String>,
     /// Skip the startup health probe.
     pub health_check: Option<bool>,
+
+    /// Which `Host` headers to accept on the HTTP transport.
+    ///
+    /// Omit for loopback only — the safe default, and the reason a server bound
+    /// to 0.0.0.0 still refuses requests addressed to its LAN name. Set an empty
+    /// list to accept any Host, or list the names the server is reached by:
+    ///
+    /// ```toml
+    /// allowed_hosts = ["agentmcp.internal", "10.0.0.7:8080"]
+    /// ```
+    pub allowed_hosts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -147,12 +166,33 @@ pub enum BackendKind {
     Mock,
 }
 
+/// Which `Host` headers the HTTP transport accepts.
+///
+/// The check exists to stop DNS rebinding: a browser page on any site can be
+/// made to resolve a name to 127.0.0.1 and POST to a server listening there, so
+/// a locally-bound MCP server without it is reachable from any page the user
+/// visits. Validating `Host` rejects those requests, because the browser sends
+/// the attacker's name rather than a loopback one.
+///
+/// That threat only applies to browsers. It says nothing about a server
+/// deliberately published to other machines, which is why `Any` exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostPolicy {
+    /// `localhost`, `127.0.0.1`, `::1`. The default.
+    LoopbackOnly,
+    /// Exactly these authorities, e.g. `agentmcp.internal` or `10.0.0.7:8080`.
+    Allow(Vec<String>),
+    /// Accept any `Host`. Required to serve clients on other machines.
+    Any,
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub transport: Transport,
     pub backend: BackendKind,
     pub hermes: HermesSettings,
     pub health_check: bool,
+    pub host_policy: HostPolicy,
     /// Where the config came from, for the startup log. `None` means defaults
     /// and flags only.
     pub config_path: Option<PathBuf>,
@@ -199,6 +239,18 @@ impl Settings {
         // file can turn it off too, but never back on over the flag.
         let health_check = !cli.no_health_check && file.server.health_check.unwrap_or(true);
 
+        // An empty list is how the file says "accept anything" — it mirrors the
+        // underlying transport, where an empty allow-list disables the check.
+        let host_policy = if cli.allow_any_host {
+            HostPolicy::Any
+        } else {
+            match file.server.allowed_hosts.clone() {
+                None => HostPolicy::LoopbackOnly,
+                Some(hosts) if hosts.is_empty() => HostPolicy::Any,
+                Some(hosts) => HostPolicy::Allow(hosts),
+            }
+        };
+
         let h = &file.agent.hermes;
         let hermes = HermesSettings {
             base_url: cli
@@ -231,6 +283,7 @@ impl Settings {
             backend,
             hermes,
             health_check,
+            host_policy,
             config_path,
         })
     }

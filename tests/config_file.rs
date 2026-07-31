@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use backend::hermes::HermesBackend;
 use backend::{AgentBackend, AskRequest};
-use config::{BackendKind, Cli, Settings, Transport};
+use config::{BackendKind, Cli, HostPolicy, Settings, Transport};
 use serde_json::json;
 use tempfile::TempDir;
 use wiremock::matchers::{header, method, path as req_path};
@@ -81,6 +81,86 @@ fn a_remote_gateway_can_be_configured_entirely_from_the_file() {
         Some("acme")
     );
     assert_eq!(settings.config_path.as_deref(), Some(path.as_path()));
+}
+
+#[test]
+fn host_validation_is_loopback_only_unless_asked_otherwise() {
+    let (_dir, path) = write_config(
+        r#"
+        [agent]
+        backend = "mock"
+        "#,
+    );
+
+    let settings = Settings::resolve(&cli_with_config(&path)).expect("resolves");
+    assert_eq!(
+        settings.host_policy,
+        HostPolicy::LoopbackOnly,
+        "the DNS-rebinding guard must stay on unless it is switched off deliberately"
+    );
+}
+
+#[test]
+fn an_empty_allowed_hosts_list_turns_validation_off() {
+    let (_dir, path) = write_config(
+        r#"
+        [server]
+        allowed_hosts = []
+
+        [agent]
+        backend = "mock"
+        "#,
+    );
+
+    let settings = Settings::resolve(&cli_with_config(&path)).expect("resolves");
+    assert_eq!(settings.host_policy, HostPolicy::Any);
+}
+
+#[test]
+fn allowed_hosts_can_name_specific_authorities() {
+    let (_dir, path) = write_config(
+        r#"
+        [server]
+        allowed_hosts = ["agentmcp.internal", "10.0.0.7:8080"]
+
+        [agent]
+        backend = "mock"
+        "#,
+    );
+
+    let settings = Settings::resolve(&cli_with_config(&path)).expect("resolves");
+    assert_eq!(
+        settings.host_policy,
+        HostPolicy::Allow(vec![
+            "agentmcp.internal".to_string(),
+            "10.0.0.7:8080".to_string()
+        ])
+    );
+}
+
+#[test]
+fn allow_any_host_flag_beats_a_restrictive_file() {
+    let (_dir, path) = write_config(
+        r#"
+        [server]
+        allowed_hosts = ["only.this.one"]
+
+        [agent]
+        backend = "mock"
+        "#,
+    );
+
+    let cli = Cli {
+        allow_any_host: true,
+        ..cli_with_config(&path)
+    };
+
+    let settings = Settings::resolve(&cli).expect("resolves");
+    assert_eq!(
+        settings.host_policy,
+        HostPolicy::Any,
+        "flags outrank the file, so the escape hatch works without editing config"
+    );
 }
 
 #[test]

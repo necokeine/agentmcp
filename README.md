@@ -91,6 +91,7 @@ brief:
 | `server.transport` | `--stdio` / `--http` | — | `stdio` |
 | `server.http_addr` | `--http ADDR` | — | — |
 | `server.health_check` | `--no-health-check` | — | `true` |
+| `server.allowed_hosts` | `--allow-any-host` | — | loopback only |
 | `agent.backend` | `--mock` | — | `hermes` |
 | `agent.hermes.base_url` | `--hermes-url` | `HERMES_BASE_URL` | `http://127.0.0.1:8642` |
 | `agent.hermes.model` | `--hermes-model` | `HERMES_MODEL` | `hermes-agent` |
@@ -178,9 +179,42 @@ agentmcp                        # stdio (default)
 agentmcp --http 127.0.0.1:8080  # streamable HTTP at /mcp
 ```
 
-Both wrap the same handler; the choice is one `match` in `main.rs`. HTTP binds
-loopback-only host validation by default — override `allowed_hosts` in
-`StreamableHttpServerConfig` before exposing it beyond localhost.
+Both wrap the same handler; the choice is one `match` in `main.rs`.
+
+### Serving clients on other machines
+
+HTTP mode validates the inbound `Host` header and accepts only loopback names by
+default. Binding `0.0.0.0` is therefore not enough on its own: the listener accepts
+the connection and the `Host` check then returns `403 Forbidden: Host header is not
+allowed`. agentmcp warns at startup when the bind address and the policy disagree.
+
+To serve remote clients, either accept any `Host`:
+
+```sh
+agentmcp --http 0.0.0.0:8080 --allow-any-host
+```
+
+```toml
+[server]
+allowed_hosts = []      # empty list = accept any Host
+```
+
+or name the authorities the server is reached by, which keeps the guard on:
+
+```toml
+[server]
+allowed_hosts = ["agentmcp.internal", "10.0.0.7:8080"]
+```
+
+The check defends against DNS rebinding — a web page the user visits resolving a name
+to 127.0.0.1 and driving their local MCP server. The browser sends the attacker's name
+as `Host`, so validating it rejects the request. That threat is browser-specific and
+says nothing about a server you deliberately publish; the naming form above is the
+middle ground if you want it for a LAN deployment.
+
+Note that turning it off does not add authentication — agentmcp has none, so anything
+that can reach the port can drive your agent. Put it behind a reverse proxy, a VPN, or
+a firewall rule if the network is not already trusted.
 
 Logs go to stderr on both transports, because on stdio stdout carries the protocol.
 Control verbosity with `RUST_LOG=agentmcp=debug`.
