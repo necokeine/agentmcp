@@ -15,6 +15,7 @@ mod backend;
 mod config;
 mod error;
 mod mcp;
+mod oauth;
 
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use backend::{AgentBackend, hermes::HermesBackend, mock::MockBackend};
 use config::{BackendKind, Cli, HostPolicy, Settings, Transport};
 use mcp::AgentMcpServer;
+use oauth::{AuthState, OAuthConfig};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -88,7 +90,9 @@ async fn main() -> Result<()> {
     }
 
     match &settings.transport {
-        Transport::Http(addr) => serve_http(backend, addr, &settings.host_policy).await,
+        Transport::Http(addr) => {
+            serve_http(backend, addr, &settings.host_policy, settings.oauth.clone()).await
+        }
         Transport::Stdio => serve_stdio(backend).await,
     }
 }
@@ -114,6 +118,7 @@ async fn serve_http(
     backend: Arc<dyn AgentBackend>,
     addr: &str,
     host_policy: &HostPolicy,
+    oauth: Option<OAuthConfig>,
 ) -> Result<()> {
     let ct = CancellationToken::new();
 
@@ -153,7 +158,22 @@ async fn serve_http(
         http_config,
     );
 
-    let router = axum::Router::new().nest_service("/mcp", service);
+    let mut router = axum::Router::new();
+
+    if let Some(config) = oauth {
+        let state = AuthState::new(config);
+
+        // The guard wraps only /mcp. The OAuth endpoints must stay reachable
+        // without a token, or a client could never obtain one.
+        let guarded = axum::Router::new().nest_service("/mcp", service).layer(
+            axum::middleware::from_fn_with_state(state.clone(), guard_mcp),
+        );
+
+        router = router.merge(guarded).merge(oauth::router(state));
+    } else {
+        router = router.nest_service("/mcp", service);
+    }
+
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("could not bind {addr}"))?;
@@ -169,12 +189,28 @@ async fn serve_http(
         }
     };
 
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown)
-        .await
-        .context("HTTP server stopped with an error")?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
+    .context("HTTP server stopped with an error")?;
 
     Ok(())
+}
+
+/// Reject requests to /mcp that carry no valid access token.
+async fn guard_mcp(
+    axum::extract::State(state): axum::extract::State<Arc<AuthState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if oauth::authorize_request(&state, request.headers()) {
+        next.run(request).await
+    } else {
+        oauth::unauthorized(&state)
+    }
 }
 
 /// On stdio, stdout carries the MCP protocol — logging there would corrupt the

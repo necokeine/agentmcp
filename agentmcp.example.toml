@@ -39,6 +39,36 @@ transport = "stdio"
 # problems should surface at boot rather than on someone's first tool call.
 health_check = true
 
+# OAuth 2.1 — required to connect Gemini Spark, which will not send a plain
+# bearer token and expects this server to BE the authorization server.
+#
+# Omit this section entirely and the HTTP transport serves unauthenticated
+# (fine for loopback; not for a tunnel). Present, and /mcp requires a token.
+#
+# There is deliberately no dynamic client registration: you supply these two
+# values here and paste the same pair into Spark under "Advanced features".
+# Leaving registration open would let anyone who finds the URL register a
+# client with their own redirect_uri and phish a code out of the consent page.
+#
+# [server.oauth]
+# client_id = "gemini-spark"
+# client_secret = "a-long-random-string"
+#
+# Typed once in the browser to approve a connection. This guards a page on the
+# public internet, so make it long and random rather than memorable. Five
+# failures locks the source IP out for 15 minutes.
+# passphrase = "another-long-random-string"
+#
+# The externally reachable base URL — your tunnel hostname, NOT the bind
+# address. Everything published in discovery metadata derives from it, so a
+# wrong value sends Spark to the wrong host. Must be https for Spark.
+# public_url = "https://your-tunnel.example"
+#
+# Exact redirect_uri values allowed. Google does not document the one Spark
+# uses with manual credentials, so leaving this empty accepts the first one
+# seen and logs it — connect once, then paste the logged value here to pin it.
+# allowed_redirect_uris = []
+
 [agent]
 # "hermes" (default) or "mock". The mock backend runs in-process and needs no
 # agent service at all — handy for trying agentmcp out or for CI.

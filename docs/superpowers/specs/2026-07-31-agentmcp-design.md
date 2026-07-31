@@ -190,6 +190,38 @@ checks passed — including the session lifecycle and transcript reads whose fie
 were inferred from documentation-by-example. Those inferences are now confirmed against
 the live API rather than merely defended by tolerant parsing.
 
+## OAuth 2.1 authorization server
+
+Added because Gemini Spark will not send a plain bearer token: it speaks OAuth 2.1 and
+expects the MCP server to *be* the authorization server. A validation layer would not
+have been enough.
+
+Research settled two things that shaped the build. Spark requires StreamableHTTP and
+rejects SSE — already what agentmcp serves. And dynamic client registration is
+**optional**: Spark's "Advanced features" panel accepts manually supplied credentials.
+That second finding is what makes "only Spark" enforceable rather than aspirational.
+
+**No `/oauth/register`.** With open registration, anyone reaching the URL could register
+a client with their own `redirect_uri` and phish an authorization code out of the
+consent screen — the passphrase never leaks and it still ends in compromise. One
+pre-registered client means an attacker needs `client_secret`, which never leaves the
+config.
+
+**The passphrase is the security boundary**, not the token check on `/mcp`. The token
+check is only as strong as what issues tokens. Hence per-IP lockout, and a consent page
+that shows the `redirect_uri` prominently.
+
+**Tokens are HMAC-signed with a key derived from `client_secret`.** No token store, no
+persistence, and they survive a restart — while rotating the secret becomes an effective
+revocation of everything outstanding.
+
+**The redirect URI is learned, not guessed.** Google does not document what Spark sends
+with manual credentials, so an empty allow-list accepts the first value, logs it, and
+refuses anything else. Better than guessing wrong and failing opaquely.
+
+Two metadata documents stay public because Spark reads them before holding any
+credential — protocol, not choice. They disclose endpoint URLs only.
+
 ## Known limitation: no streaming progress
 
 MCP tool calls are request/response and `POST /api/sessions/{id}/chat` is synchronous,

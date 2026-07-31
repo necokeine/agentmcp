@@ -21,6 +21,7 @@ use serde::Deserialize;
 
 use crate::backend::hermes::HermesSettings;
 use crate::error::is_loopback_url;
+use crate::oauth::OAuthConfig;
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8642";
 pub const DEFAULT_MODEL: &str = "hermes-agent";
@@ -117,6 +118,28 @@ pub struct ServerSection {
     /// allowed_hosts = ["agentmcp.internal", "10.0.0.7:8080"]
     /// ```
     pub allowed_hosts: Option<Vec<String>>,
+
+    /// OAuth 2.1 authorization server settings. Present means the HTTP
+    /// transport requires a token; absent means it serves unauthenticated.
+    #[serde(default)]
+    pub oauth: Option<OAuthSection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthSection {
+    /// Must match what you enter in Spark's Advanced features.
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    /// Typed once in the browser to approve a connection.
+    pub passphrase: Option<String>,
+    /// Externally reachable base URL — the tunnel hostname, not the bind
+    /// address. Everything published in discovery metadata derives from it.
+    pub public_url: Option<String>,
+    /// Exact redirect_uri values allowed. Empty learns the first one seen and
+    /// logs it, since Google does not document the value Spark uses.
+    #[serde(default)]
+    pub allowed_redirect_uris: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -193,6 +216,8 @@ pub struct Settings {
     pub hermes: HermesSettings,
     pub health_check: bool,
     pub host_policy: HostPolicy,
+    /// `None` leaves the HTTP transport unauthenticated, as before.
+    pub oauth: Option<OAuthConfig>,
     /// Where the config came from, for the startup log. `None` means defaults
     /// and flags only.
     pub config_path: Option<PathBuf>,
@@ -278,15 +303,86 @@ impl Settings {
             validate_hermes(&hermes)?;
         }
 
+        let oauth = resolve_oauth(file.server.oauth.as_ref())?;
+
+        // A protected transport with no way in is a footgun; an unprotected one
+        // exposed to a network is worse. Say both out loud at startup.
+        if let Transport::Http(addr) = &transport {
+            match &oauth {
+                Some(o) => tracing::info!(
+                    "OAuth enabled; clients authenticate at {}/oauth/authorize",
+                    o.issuer()
+                ),
+                None => tracing::warn!(
+                    "serving MCP over HTTP on {addr} with no authentication — anything that \
+                     can reach this port can drive your agent. Add a [server.oauth] section \
+                     to require a token."
+                ),
+            }
+        }
+
         Ok(Self {
             transport,
             backend,
             hermes,
             health_check,
             host_policy,
+            oauth,
             config_path,
         })
     }
+}
+
+/// Turn the file's OAuth section into a resolved config, or `None` if absent.
+///
+/// Every field is required once the section exists: a half-configured
+/// authorization server that starts and then rejects every client is worse than
+/// one that refuses to boot and says which key is missing.
+fn resolve_oauth(section: Option<&OAuthSection>) -> Result<Option<OAuthConfig>> {
+    let Some(s) = section else {
+        return Ok(None);
+    };
+
+    let required = |value: &Option<String>, name: &str| -> Result<String> {
+        match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => Ok(v.to_string()),
+            None => bail!(
+                "[server.oauth] is present but {name} is missing or empty.\n\
+                 Required: client_id, client_secret, passphrase, public_url."
+            ),
+        }
+    };
+
+    let public_url = required(&s.public_url, "public_url")?;
+    if !public_url.starts_with("https://") && !public_url.starts_with("http://") {
+        bail!("server.oauth.public_url must start with https:// (got {public_url:?})");
+    }
+    // Google's servers call the token endpoint; plain HTTP would put the client
+    // secret and authorization code on the wire in clear.
+    if public_url.starts_with("http://") && !is_loopback_url(&public_url) {
+        tracing::warn!(
+            "server.oauth.public_url is plaintext HTTP ({public_url}); OAuth 2.1 requires \
+             https for anything but localhost, and Spark will refuse it"
+        );
+    }
+
+    let config = OAuthConfig {
+        client_id: required(&s.client_id, "client_id")?,
+        client_secret: required(&s.client_secret, "client_secret")?,
+        passphrase: required(&s.passphrase, "passphrase")?,
+        public_url,
+        allowed_redirect_uris: s.allowed_redirect_uris.clone(),
+    };
+
+    if config.passphrase.len() < 12 {
+        tracing::warn!(
+            "server.oauth.passphrase is {} characters. It guards a consent screen on the \
+             public internet — prefer something long and random.",
+            config.passphrase.len()
+        );
+    }
+
+    Ok(Some(config))
 }
 
 /// Catch the misconfigurations that are cheap to detect and expensive to debug.

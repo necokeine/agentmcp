@@ -66,6 +66,11 @@ struct Args {
     /// Emit JSON instead of a human-readable report.
     #[arg(long)]
     json: bool,
+
+    /// Bearer token for a server that requires OAuth. Obtain one by completing
+    /// the authorization flow in a browser, or reuse an existing access token.
+    #[arg(long, env = "AGENTMCP_PROBE_TOKEN", value_name = "TOKEN")]
+    token: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -244,17 +249,32 @@ async fn read_text(client: &Client, uri: &str) -> Result<String> {
 
 async fn connect(args: &Args) -> Result<(Client, String, Option<ChildLog>)> {
     if let Some(url) = &args.http {
-        let config =
+        let mut config =
             streamable_http_client::StreamableHttpClientTransportConfig::with_uri(url.to_string());
+        // The raw token, with no scheme: the transport passes this to reqwest's
+        // `bearer_auth`, which adds the "Bearer " prefix itself. Prefixing it
+        // here yields `Authorization: Bearer Bearer <token>` and a silent 401.
+        config.auth_header = args.token.clone();
+
         let client =
             ().serve(StreamableHttpClientTransport::from_config(config))
                 .await
                 .with_context(|| {
-                    format!(
-                        "connecting to {url}\n\
-                     Is the server running? Start one with:\n  \
-                     agentmcp --mock --http 127.0.0.1:8080"
-                    )
+                    if args.token.is_none() {
+                        format!(
+                            "connecting to {url}\n\
+                             If the server requires OAuth, pass --token (or set \
+                             AGENTMCP_PROBE_TOKEN).\n\
+                             If nothing is listening, start a server with:\n  \
+                             agentmcp --mock --http 127.0.0.1:8080"
+                        )
+                    } else {
+                        format!(
+                            "connecting to {url} with the supplied token\n\
+                             A rejected token usually means it expired, or the server's \
+                             client_secret changed since it was issued."
+                        )
+                    }
                 })?;
         // Nothing was spawned, so there is no child log to show.
         return Ok((client, format!("HTTP {url}"), None));

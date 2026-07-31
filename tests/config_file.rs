@@ -13,6 +13,10 @@ mod error;
 mod backend;
 
 #[allow(dead_code)]
+#[path = "../src/oauth.rs"]
+mod oauth;
+
+#[allow(dead_code)]
 #[path = "../src/config.rs"]
 mod config;
 

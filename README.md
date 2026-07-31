@@ -292,6 +292,87 @@ Server output:
   Check that the host is correct and reachable from here (DNS, VPN, firewall)...
 ```
 
+## OAuth — connecting Gemini Spark
+
+Spark will not send a plain bearer token. It speaks OAuth 2.1 and expects the MCP
+server itself to be the authorization server, so agentmcp implements one — scoped to a
+single pre-registered client rather than a general-purpose identity provider.
+
+```toml
+[server]
+transport = "http"
+http_addr = "127.0.0.1:8080"
+
+[server.oauth]
+client_id     = "gemini-spark"
+client_secret = "a-long-random-string"      # paste the same pair into Spark
+passphrase    = "another-long-random-string" # typed once in the browser
+public_url    = "https://your-tunnel.example"
+```
+
+Then in the Gemini app: **Settings → Connected Apps → Custom apps for Spark → Add a
+custom app**, enter `https://your-tunnel.example/mcp`, and under **Advanced features →
+Show more** enter the same `client_id` and `client_secret`.
+
+`public_url` is the externally reachable address — your tunnel hostname, *not* the bind
+address. Everything published in discovery metadata derives from it, so a wrong value
+sends Spark to the wrong host.
+
+### What is and isn't protected
+
+| Path | Who can use it |
+|---|---|
+| `/mcp` | valid access token only |
+| `POST /oauth/token` | requires `client_secret` |
+| `GET /oauth/authorize` | requires the passphrase; the code only ever goes to the pinned redirect URI |
+| `POST /oauth/register` | **does not exist** |
+| `/.well-known/*` | public — endpoint URLs only |
+
+The two metadata documents must answer unauthenticated, because Spark reads them
+before it holds any credential. They disclose endpoint URLs and nothing else — no
+secrets, no tool inventory, no agent access.
+
+**There is deliberately no dynamic client registration.** Leaving it open would let
+anyone who finds the URL register a client with their own `redirect_uri` and phish an
+authorization code out of the consent screen. Spark accepts manually supplied
+credentials, so the open path is unnecessary.
+
+### The redirect URI
+
+Google does not document the value Spark uses with manual credentials. Rather than
+guess, agentmcp accepts the first one it sees, logs it, and refuses anything else
+afterwards. Connect once, then pin it:
+
+```toml
+[server.oauth]
+allowed_redirect_uris = ["https://vertexaisearch.cloud.google.com/oauth-redirect"]
+```
+
+### Security properties
+
+The passphrase is the real boundary — the token check on `/mcp` is only as strong as
+the thing that issues tokens. Five failed attempts locks that source IP out for fifteen
+minutes, and the consent page shows the `redirect_uri` prominently so a request that
+didn't come from your own client is visible.
+
+Access tokens last an hour, refresh tokens thirty days, and both are HMAC-signed with a
+key derived from `client_secret` — so they survive a restart, and **rotating
+`client_secret` immediately invalidates every outstanding token.** Authorization codes
+are single-use and expire in two minutes. PKCE is verified when the client sends a
+challenge; only `S256` is accepted, since OAuth 2.1 removes `plain`.
+
+Omit `[server.oauth]` entirely and the HTTP transport serves unauthenticated, as
+before — fine on loopback, not through a tunnel. agentmcp warns at startup in that case.
+
+### Testing it
+
+`agentmcp-probe` takes a token, so you can exercise the whole MCP surface through a
+protected server:
+
+```sh
+agentmcp-probe --http https://your-tunnel.example/mcp --token "$ACCESS_TOKEN"
+```
+
 ## Targeting a different agent service
 
 Implement `AgentBackend` (`src/backend/mod.rs`) — seven methods — and construct it in
@@ -311,7 +392,7 @@ build and deliberately out of scope here.
 ## Development
 
 ```sh
-cargo test      # 50 distinct tests
+cargo test      # 64 distinct tests
 cargo clippy --all-targets
 cargo fmt
 ```
